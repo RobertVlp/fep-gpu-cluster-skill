@@ -2,6 +2,26 @@
 
 An agent skill for the FEP GPU cluster at `fep.grid.pub.ro` (UPB). Your coding agent uses it to run workloads on the cluster's GPUs through SLURM and Apptainer/Singularity containers.
 
+## Install
+
+Paste this into your coding agent (Copilot, Claude Code, Codex, Cursor):
+
+```text
+Help me install the agent skill from https://github.com/RobertVlp/fep-gpu-cluster-skill.
+Copy skills/fep-gpu-cluster into my agent's skills directory (for example ~/.agents/skills,
+~/.claude/skills, or ~/.copilot/skills, depending on which agent I use).
+Then check that `ssh fep` works without a password. If it fails, walk me through
+the "Passwordless SSH setup" section of the repository README.
+```
+
+Or install it with the skills CLI:
+
+```bash
+npx skills add RobertVlp/fep-gpu-cluster-skill
+```
+
+Then ask your agent things like "open VS Code on an H100 node for 4 hours" or "fine-tune Qwen on dataset <X> using SFT".
+
 ## Use cases
 
 - Attach VS Code Remote-SSH to a GPU compute node through a reverse SSH tunnel, with terminals and extensions on the node.
@@ -67,31 +87,11 @@ The skill expects an SSH alias named `fep` that logs in without a password promp
 4. Test it. You should land on the login node with no prompt.
 
    ```bash
-   ssh fep hostname
+   ssh fep
    ```
 
 The VS Code tunnel needs a second host entry. Your agent adds it during setup, following `references/vscode-remote.md`.
 
-## Install
-
-Paste this into your coding agent (Copilot, Claude Code, Codex, Cursor):
-
-```text
-Help me install the agent skill from https://github.com/RobertVlp/fep-gpu-cluster-skill.
-Copy skills/fep-gpu-cluster into my agent's skills directory (for example ~/.agents/skills,
-~/.claude/skills, or ~/.copilot/skills, depending on which agent I use).
-Then check that `ssh fep hostname` works without a password. If it fails, walk me through
-the "Passwordless SSH setup" section of the repository README.
-```
-
-Or install it with the skills CLI:
-
-```bash
-npx skills add RobertVlp/fep-gpu-cluster-skill
-```
-
-Then ask your agent things like "open VS Code on an H100 node for 4 hours" or "fine-tune Qwen on my dataset with SFT on 4 GPUs".
-
 ## Contributing
 
-Contributions are open. Send a pull request if you find wrong partition names, a better container recipe, or a new workflow.
+Contributions are open. Create a pull request if you find bugs or want to add a new workflow.
