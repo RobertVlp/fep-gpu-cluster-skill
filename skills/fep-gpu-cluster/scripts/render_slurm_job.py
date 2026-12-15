@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""
+Render a starter SLURM batch script for containerized GPU jobs on the FEP cluster.
+
+The generated script targets the common case of one node with one or more GPUs.
+For multinode training, treat the output as a starting point and edit it manually.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shlex
+import sys
+from pathlib import Path
+
+
+ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Generate a starter sbatch script for a Singularity or Apptainer job."
+    )
+    parser.add_argument("--job-name", required=True, help="Value for #SBATCH --job-name")
+    parser.add_argument("--account", required=True, help="Value for #SBATCH -A")
+    parser.add_argument(
+        "--partition", required=True, help="Value for #SBATCH --partition"
+    )
+    parser.add_argument("--gpus", type=int, required=True, help="GPUs to request")
+    parser.add_argument("--image", required=True, help="Path to the .sif image")
+    parser.add_argument(
+        "--command",
+        required=True,
+        help="Command to run inside the container. Quote it as a single shell string.",
+    )
+    parser.add_argument(
+        "--output-file",
+        help="Write the generated script to this path. Print to stdout when omitted.",
+    )
+    parser.add_argument("--nodes", type=int, default=1, help="Default: 1")
+    parser.add_argument("--ntasks", type=int, default=1, help="Default: 1")
+    parser.add_argument(
+        "--cpus-per-task", type=int, default=8, help="Default: 8"
+    )
+    parser.add_argument("--mem", default="32G", help="Default: 32G")
+    parser.add_argument("--time", default="04:00:00", help="Default: 04:00:00")
+    parser.add_argument(
+        "--output-log", default="slurm-%x-%j.out", help="Default: slurm-%x-%j.out"
+    )
+    parser.add_argument(
+        "--error-log", default="slurm-%x-%j.err", help="Default: slurm-%x-%j.err"
+    )
+    parser.add_argument("--gpu-type", help="Optional GPU type for --gres, for example tesla_a100")
+    parser.add_argument("--workdir", help="Directory to enter inside the container before the command")
+    parser.add_argument(
+        "--launcher",
+        choices=("singularity", "apptainer"),
+        default="singularity",
+        help="Container runtime executable. Default: singularity",
+    )
+    parser.add_argument(
+        "--bind",
+        action="append",
+        default=[],
+        help="Bind mount to pass through. Repeat as needed.",
+    )
+    parser.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        help="Environment variable in KEY=VALUE form. Repeat as needed.",
+    )
+    parser.add_argument(
+        "--pre-cmd",
+        action="append",
+        default=[],
+        help="Shell command to run before the container launch. Repeat as needed.",
+    )
+    parser.add_argument(
+        "--sbatch-directive",
+        action="append",
+        default=[],
+        help="Raw extra #SBATCH directive body, for example --qos=normal.",
+    )
+    return parser.parse_args()
+
+
+def require_positive(value: int, flag: str) -> None:
+    if value < 1:
+        raise ValueError(f"{flag} must be at least 1")
+
+
+def parse_env(assignments: list[str]) -> list[tuple[str, str]]:
+    parsed: list[tuple[str, str]] = []
+    for assignment in assignments:
+        if "=" not in assignment:
+            raise ValueError(f"Invalid --env value: {assignment!r}. Use KEY=VALUE.")
+        key, value = assignment.split("=", 1)
+        if not ENV_VAR_RE.match(key):
+            raise ValueError(f"Invalid environment variable name: {key!r}")
+        parsed.append((key, value))
+    return parsed
+
+
+def gres_value(gpu_type: str | None, gpus: int) -> str:
+    if gpu_type:
+        return f"gpu:{gpu_type}:{gpus}"
+    return f"gpu:{gpus}"
+
+
+def render_script(args: argparse.Namespace) -> str:
+    require_positive(args.gpus, "--gpus")
+    require_positive(args.nodes, "--nodes")
+    require_positive(args.ntasks, "--ntasks")
+    require_positive(args.cpus_per_task, "--cpus-per-task")
+
+    env_assignments = parse_env(args.env)
+
+    script_lines = [
+        "#!/bin/bash",
+        f"#SBATCH --job-name={args.job_name}",
+        f"#SBATCH -A {args.account}",
+        f"#SBATCH --partition={args.partition}",
+        f"#SBATCH --nodes={args.nodes}",
+        f"#SBATCH --ntasks={args.ntasks}",
+        f"#SBATCH --gres={gres_value(args.gpu_type, args.gpus)}",
+        f"#SBATCH --cpus-per-task={args.cpus_per_task}",
+        f"#SBATCH --mem={args.mem}",
+        f"#SBATCH --time={args.time}",
+        f"#SBATCH --output={args.output_log}",
+        f"#SBATCH --error={args.error_log}",
+    ]
+
+    for directive in args.sbatch_directive:
+        script_lines.append(f"#SBATCH {directive}")
+
+    script_lines.extend(
+        [
+            "",
+            "set -euo pipefail",
+            "",
+            "# Generated by scripts/render_slurm_job.py.",
+            "# Review account, partition, GRES, image path, and command before submission.",
+        ]
+    )
+
+    for key, value in env_assignments:
+        script_lines.append(f"export {key}={shlex.quote(value)}")
+
+    if env_assignments:
+        script_lines.append("")
+
+    for command in args.pre_cmd:
+        script_lines.append(command)
+
+    if args.pre_cmd:
+        script_lines.append("")
+
+    inner_steps = []
+    if args.workdir:
+        inner_steps.append(f"cd {shlex.quote(args.workdir)}")
+    inner_steps.append(args.command)
+    inner_command = " && ".join(inner_steps)
+
+    launch_lines = [f"srun {args.launcher} exec --nv \\"]
+    for bind in args.bind:
+        launch_lines.append(f"  --bind {shlex.quote(bind)} \\")
+    launch_lines.append(f"  {shlex.quote(args.image)} \\")
+    launch_lines.append(f"  bash -lc {shlex.quote(inner_command)}")
+
+    script_lines.extend(launch_lines)
+    script_lines.append("")
+    return "\n".join(script_lines)
+
+
+def main() -> int:
+    try:
+        args = parse_args()
+        script_text = render_script(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.output_file:
+        output_path = Path(args.output_file)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(script_text)
+    else:
+        print(script_text, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
